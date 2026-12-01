@@ -149,11 +149,14 @@ test('input orientations apply to following moves and resolve before inversion',
   }
 });
 
-test('algorithm combiner resolves aliases and orientations before cancellation', async () => {
+test('algorithm combiner accepts optional names and resolves aliases and orientations before cancellation', async () => {
   const combineSource = readFileSync(new URL('../src/combine.ts', import.meta.url), 'utf8');
   const rotationUrl = `data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`;
   const combineJs = ts.transpileModule(combineSource, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext } }).outputText.replace('"./rotation"', JSON.stringify(rotationUrl));
-  const { tokenizeAlg, cancelTokens } = await import(`data:text/javascript;base64,${Buffer.from(combineJs).toString('base64')}`);
+  const { tokenizeAlg, cancelTokens, parseIntermediateAlgs } = await import(`data:text/javascript;base64,${Buffer.from(combineJs).toString('base64')}`);
+  assert.deepEqual(parseIntermediateAlgs("R U R'\nNamed: F U F'\n\n# comment\nL U' L'"), {
+    alg_1: "R U R'", Named: "F U F'", alg_3: "L U' L'",
+  });
   assert.deepEqual(tokenizeAlg("R' {U,L} (R U R' U') N"), ["R'", "F", "U", "F'", "U'", "Rs'"]);
   assert.deepEqual(cancelTokens(tokenizeAlg("Rw r' N Ls' M Rs")), []);
 });

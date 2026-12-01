@@ -1,68 +1,74 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import FtoViewer, { type FtoViewerApi } from "./FtoViewer";
 import LlSetupSection from "./LlSetupSection";
 import { DEFAULT_INTERMEDIATE_ALGS } from "./algs";
+import { DEFAULT_HOLD, parseExecutionHold, rotateAlgorithm } from "./rotation";
 import {
   MoveEngine,
   cancelTokens,
-  countCombinations,
   generateCombos,
-  isSolved,
   parseIntermediateAlgs,
   serializeIntermediateAlgs,
   tokenizeAlg,
 } from "./combine";
 
-type TerminalLine = {
-  id: number;
-  kind: string;
-  text: string;
-};
-
 type Solution = {
   from: string[];
   alg: string;
   rawText: string;
-  rawMoves: number;
   moves: number;
 };
 
+const INTERMEDIATE_ALGS_KEY = "fto-combiner-intermediate-algs-v1";
+
 function AlgCombiner({ active = true }: { active?: boolean }) {
   const [scramble, setScramble] = useState("");
+  const [inputMode, setInputMode] = useState<"setup" | "alg">("setup");
   const [scrambleSignal, setScrambleSignal] = useState(0);
   const [scrambleFromSolved, setScrambleFromSolved] = useState(false);
-  const [algText, setAlgText] = useState(() => serializeIntermediateAlgs(DEFAULT_INTERMEDIATE_ALGS));
+  const [algText, setAlgText] = useState(() => {
+    try {
+      return localStorage.getItem(INTERMEDIATE_ALGS_KEY) ?? serializeIntermediateAlgs(DEFAULT_INTERMEDIATE_ALGS);
+    } catch {
+      return serializeIntermediateAlgs(DEFAULT_INTERMEDIATE_ALGS);
+    }
+  });
+  const [saveError, setSaveError] = useState(false);
+  const [executionHold, setExecutionHold] = useState(DEFAULT_HOLD);
+  const [rotationInput, setRotationInput] = useState(DEFAULT_HOLD.input);
   const [useTriples, setUseTriples] = useState(false);
   const [running, setRunning] = useState(false);
   const [status, setStatus] = useState("Idle");
-  const [terminal, setTerminal] = useState<TerminalLine[]>([]);
+  const [searchError, setSearchError] = useState("");
+  const [searchStats, setSearchStats] = useState<{ tested: number; elapsed: number } | null>(null);
   const [solutions, setSolutions] = useState<Solution[]>([]);
 
   const apiRef = useRef<FtoViewerApi | null>(null);
   const cancelRef = useRef(false);
   const foundRef = useRef<Solution[]>([]);
-  const lineId = useRef(0);
-  const terminalRef = useRef<HTMLDivElement | null>(null);
+  const algStripesRef = useRef<HTMLDivElement | null>(null);
 
-  const algs = useMemo(() => parseIntermediateAlgs(algText), [algText]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(INTERMEDIATE_ALGS_KEY, algText);
+      setSaveError(false);
+    } catch {
+      setSaveError(true);
+    }
+  }, [algText]);
+
+  const { algs, algError } = useMemo(() => {
+    try {
+      return { algs: parseIntermediateAlgs(algText), algError: "" };
+    } catch (error) {
+      return { algs: {}, algError: error instanceof Error ? error.message : String(error) };
+    }
+  }, [algText]);
   const algNames = useMemo(() => Object.keys(algs), [algs]);
-  const counts = useMemo(() => countCombinations(algNames.length, useTriples), [algNames.length, useTriples]);
 
   const [facelets, setFacelets] = useState<number[]>([]);
   const handleFacelets = useCallback((next: number[]) => setFacelets(next), []);
   const handleCenterTargets = useCallback(() => {}, []);
-
-  const appendLine = useCallback((kind: string, text: string) => {
-    const id = ++lineId.current;
-    setTerminal((lines) => {
-      const next = [...lines, { id, kind, text }];
-      return next.length > 500 ? next.slice(next.length - 500) : next;
-    });
-  }, []);
-
-  const clearTerminal = useCallback(() => {
-    setTerminal([]);
-  }, []);
 
   const applyScramble = useCallback((fromSolved = false) => {
     if (!scramble.trim() && !fromSolved) {
@@ -72,18 +78,17 @@ function AlgCombiner({ active = true }: { active?: boolean }) {
     setScrambleSignal((current) => current + 1);
   }, [scramble]);
 
-  const resetAlgText = useCallback(() => {
-    setAlgText(serializeIntermediateAlgs(DEFAULT_INTERMEDIATE_ALGS));
-  }, []);
-
   async function runSearch() {
     const viewer = apiRef.current;
     if (!viewer || running) {
       return;
     }
+    setSearchError("");
+    setSearchStats(null);
     const names = Object.keys(algs);
     if (names.length < 1) {
-      appendLine("error", "need at least 1 intermediate alg (one per line, name: moves)");
+      setStatus("Error");
+      setSearchError("Add at least one intermediate algorithm.");
       return;
     }
 
@@ -97,33 +102,24 @@ function AlgCombiner({ active = true }: { active?: boolean }) {
       }
     }
     if (unknown.size > 0) {
-      appendLine("error", `unknown moves: ${[...unknown].join(", ")}`);
+      setStatus("Error");
+      setSearchError(`Unknown moves: ${[...unknown].join(", ")}`);
       return;
     }
 
     const useT = useTriples;
-    const total = countCombinations(names.length, useT);
     const base = viewer.getFacelets();
     const gen = generateCombos(algs, useT);
 
     cancelRef.current = false;
     foundRef.current = [];
     setSolutions([]);
-    clearTerminal();
     setRunning(true);
     setStatus("Searching");
-    appendLine("info", `intermediate algs: ${names.length}`);
-    appendLine(
-      "info",
-      `combos to try: ${total.singles.toLocaleString()} single(s) + ${total.pairs.toLocaleString()} pair(s)${useT ? ` + ${total.triples.toLocaleString()} triple(s)` : ""}`,
-    );
-    if (isSolved(base)) {
-      appendLine("info", "note: the on-screen puzzle is already solved");
-    }
+    setSearchStats({ tested: 0, elapsed: 0 });
 
     const startedAt = performance.now();
     let tested = 0;
-    let sinceProgress = 0;
     let done = false;
 
     try {
@@ -137,55 +133,47 @@ function AlgCombiner({ active = true }: { active?: boolean }) {
           }
           const candidate = next.value;
           tested += 1;
-          sinceProgress += 1;
           if (engine.solves(base, candidate.tokens)) {
             const cancelled = cancelTokens(candidate.tokens);
             const solution: Solution = {
               from: candidate.names,
               alg: cancelled.join(" "),
               rawText: candidate.text,
-              rawMoves: candidate.moves,
               moves: cancelled.length,
             };
             foundRef.current.push(solution);
             setSolutions((prev) => [...prev, solution]);
-            appendLine(
-              "solution",
-              `found (${cancelled.length} moves, from ${candidate.moves}): ${cancelled.join(" ")}  | algs: ${candidate.names.join(" + ")}  | raw: ${candidate.text}`,
-            );
-          }
-          if (sinceProgress >= 25000) {
-            sinceProgress = 0;
-            appendLine("progress", `... tested ${tested.toLocaleString()} combinations`);
           }
         }
+        setSearchStats({ tested, elapsed: (performance.now() - startedAt) / 1000 });
         if (!done && !cancelRef.current) {
           await new Promise((resolve) => setTimeout(resolve, 0));
         }
       }
     } catch (error) {
-      appendLine("error", `error: ${String(error)}`);
+      setSearchError(error instanceof Error ? error.message : String(error));
+      setSearchStats({ tested, elapsed: (performance.now() - startedAt) / 1000 });
+      setRunning(false);
+      setStatus("Error");
+      return;
     }
 
     const elapsed = (performance.now() - startedAt) / 1000;
+    setSearchStats({ tested, elapsed });
     setRunning(false);
 
     if (cancelRef.current) {
-      appendLine("cancel", `stopped after ${tested.toLocaleString()} combinations`);
       setStatus("Stopped");
       return;
     }
 
-    appendLine("info", `tested ${tested.toLocaleString()} combinations in ${elapsed.toFixed(2)}s`);
     const found = foundRef.current
       .slice()
       .sort((a, b) => a.moves - b.moves || a.alg.localeCompare(b.alg));
     setSolutions(found);
     if (found.length === 0) {
-      appendLine("done", "not found");
       setStatus("Not found");
     } else {
-      appendLine("done", `found ${found.length} solution${found.length === 1 ? "" : "s"}`);
       setStatus("Done");
     }
   }
@@ -195,18 +183,25 @@ function AlgCombiner({ active = true }: { active?: boolean }) {
     setStatus("Stopping");
   }
 
-  function applySolution(solution: Solution) {
-    apiRef.current?.applyAlgorithm(solution.alg);
-  }
-
   return (
     <>
       <section className="workspace">
         <div className="input-pane">
           <div className="setup-row">
-            <label className="field">
-              <span>Scramble (applied to the puzzle)</span>
+            <div className="field">
+              <span className="input-mode-toggle">
+                <button type="button" className={inputMode === "setup" ? "active" : ""}
+                  aria-pressed={inputMode === "setup"} onClick={() => setInputMode("setup")}>
+                  Setup Move
+                </button>
+                <span>/</span>
+                <button type="button" className={inputMode === "alg" ? "active" : ""}
+                  aria-pressed={inputMode === "alg"} onClick={() => setInputMode("alg")}>
+                  alg
+                </button>
+              </span>
               <input
+                aria-label={inputMode === "alg" ? "Algorithm to solve" : "Setup moves"}
                 value={scramble}
                 onChange={(event) => setScramble(event.target.value)}
                 onKeyDown={(event) => {
@@ -218,7 +213,7 @@ function AlgCombiner({ active = true }: { active?: boolean }) {
                 spellCheck={false}
                 autoComplete="off"
               />
-            </label>
+            </div>
             <button className="secondary" title="Apply to the current puzzle; Shift-click to start from solved" onClick={(event) => applyScramble(event.shiftKey)}>
               Apply
             </button>
@@ -226,7 +221,7 @@ function AlgCombiner({ active = true }: { active?: boolean }) {
 
           <FtoViewer
             setup={scramble}
-            inputMode="setup"
+            inputMode={inputMode}
             applySignal={scrambleSignal}
             applyFromSolved={scrambleFromSolved}
             lastLayerMode={false}
@@ -235,16 +230,66 @@ function AlgCombiner({ active = true }: { active?: boolean }) {
             viewerApiRef={apiRef}
             active={active}
             footer={
-              <div className="terminal" ref={terminalRef}>
-                {terminal.length === 0 ? (
-                  <div className="terminal-placeholder">combination search logs will appear here</div>
-                ) : (
-                  terminal.map((line) => (
-                    <div key={line.id} className={`terminal-line terminal-${line.kind}`}>
-                      {line.text}
-                    </div>
-                  ))
-                )}
+              <div className="solver-output combiner-output">
+                <div className="combiner-results-toolbar">
+                  <div className="combiner-results-summary">
+                    <h2>Solutions</h2>
+                    <span role={searchError ? "alert" : "status"}>
+                      {searchError || <>{status} · {solutions.length} found{searchStats &&
+                        <> · {searchStats.tested.toLocaleString()} tested · {searchStats.elapsed.toFixed(2)}s</>}</>}
+                    </span>
+                  </div>
+                  <label className="combiner-hold">
+                    Output hold
+                    <input
+                      className="output-rotation"
+                      aria-label="Combiner output hold: original faces at U and F"
+                      aria-invalid={!parseExecutionHold(rotationInput)}
+                      title="Original faces at U,F. For example U,F or R,F."
+                      value={rotationInput}
+                      spellCheck={false}
+                      autoComplete="off"
+                      autoCapitalize="characters"
+                      onChange={(event) => {
+                        setRotationInput(event.target.value);
+                        const hold = parseExecutionHold(event.target.value);
+                        if (hold) setExecutionHold(hold);
+                      }}
+                      onBlur={() => setRotationInput(executionHold.input)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === "Escape") {
+                          setRotationInput(executionHold.input);
+                          event.currentTarget.blur();
+                        }
+                      }}
+                    />
+                    <span>{executionHold.notation}</span>
+                  </label>
+                </div>
+                <div className="combiner-results-scroll">
+                  <table className="combiner-results-table" aria-label="Combination solutions">
+                    <thead><tr>
+                      <th scope="col">#</th><th scope="col">Algorithm</th><th scope="col">Moves</th>
+                      <th scope="col">Combined from</th>
+                    </tr></thead>
+                    <tbody>
+                      {solutions.length === 0 ? (
+                        <tr><td colSpan={4} className="combiner-results-empty">
+                          {running ? "Searching for combinations…" : status === "Not found" ? "No combinations found." : "Solutions will appear here."}
+                        </td></tr>
+                      ) : solutions.map((solution, index) => (
+                        <tr key={`${solution.rawText}-${index}`}>
+                          <td>{index + 1}</td>
+                          <td className="combiner-algorithm">
+                            <span>{rotateAlgorithm(solution.alg, executionHold) || "Identity"}</span>
+                          </td>
+                          <td>{solution.moves}</td>
+                          <td>{solution.from.join(" + ")}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             }
           />
@@ -254,22 +299,33 @@ function AlgCombiner({ active = true }: { active?: boolean }) {
           <section className="tool-section">
             <div className="section-heading">
               <h2>Intermediate Algs</h2>
-              <div className="mini-actions">
-                <button onClick={resetAlgText}>Example</button>
+            </div>
+            <div className="alg-editor">
+              <div className="alg-editor-stripes" ref={algStripesRef} aria-hidden="true">
+                {algText.split("\n").map((line, index) => (
+                  <div className="alg-editor-line" key={index}>{line || "\u00a0"}</div>
+                ))}
               </div>
+              <textarea
+                className="alg-editor-input"
+                aria-label="Intermediate algorithms"
+                placeholder="One algorithm per line (optional name: moves)"
+                value={algText}
+                onChange={(event) => setAlgText(event.target.value)}
+                onScroll={(event) => {
+                  if (algStripesRef.current) {
+                    algStripesRef.current.scrollTop = event.currentTarget.scrollTop;
+                  }
+                }}
+                spellCheck={false}
+                autoComplete="off"
+              />
             </div>
-            <p className="hint">One per line: name : moves (# for comments)</p>
-            <textarea
-              className="alg-editor"
-              value={algText}
-              onChange={(event) => setAlgText(event.target.value)}
-              spellCheck={false}
-              autoComplete="off"
-            />
             <div className="hint">
-              {algNames.length} alg{algNames.length === 1 ? "" : "s"} parsed. U and U' are inserted before, between and
-              after each alg automatically.
+              {algNames.length} alg{algNames.length === 1 ? "" : "s"} parsed.
             </div>
+            {algError && <div className="state-error">{algError}</div>}
+            {saveError && <div className="state-error">Edits could not be saved on this device.</div>}
           </section>
 
           <LlSetupSection facelets={facelets} viewerApiRef={apiRef} />
@@ -288,10 +344,6 @@ function AlgCombiner({ active = true }: { active?: boolean }) {
                 Also try 3-alg combinations
               </label>
             </div>
-            <div className="hint">
-              1 alg: 9 U-placements. 2 algs: 27 U-placements per pair. 3 algs: 81 U-placements per triple. Every alg,
-              ordered pair and ordered triple is tried, deduped by exact sequence.
-            </div>
             <div className="actions-row">
               <button
                 className={running ? "primary stop" : "primary"}
@@ -303,40 +355,7 @@ function AlgCombiner({ active = true }: { active?: boolean }) {
             </div>
             {algNames.length < 1 ? (
               <div className="state-error">Add at least one intermediate alg.</div>
-            ) : (
-              <div className="state-ok">
-                will test {counts.total.toLocaleString()} combinations against the current state
-              </div>
-            )}
-          </section>
-
-          <section className="tool-section">
-            <div className="section-heading">
-              <h2>Solutions</h2>
-              <span className="hint">{solutions.length} found</span>
-            </div>
-            {solutions.length === 0 ? (
-              <div className="hint">No solutions yet.</div>
-            ) : (
-              <div className="solutions">
-                {solutions.map((solution, index) => (
-                  <div className="solution-row" key={`${solution.rawText}-${index}`}>
-                    <div className="solution-body">
-                      <span className="solution-seq">{solution.alg}</span>
-                      <span className="solution-meta">
-                        {solution.rawMoves} → {solution.moves}m
-                      </span>
-                      <button className="secondary" onClick={() => applySolution(solution)}>
-                        Apply
-                      </button>
-                    </div>
-                    <div className="solution-sub">
-                      algs: {solution.from.join(" + ")} · raw: {solution.rawText}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+            ) : null}
           </section>
         </div>
       </section>

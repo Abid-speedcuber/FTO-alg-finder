@@ -230,9 +230,8 @@ export default function HowToUse({ onClose, initialTopic = "search-guide" }: { o
 
         <section id="how-to-combiner" tabIndex={-1}>
           <h3>Alg combiner</h3>
-          <p>Choose <strong>⋮ → Switch to alg combiner</strong>. Set up the target case in its viewer, then enter intermediate algorithms one per line, optionally named with a colon: <code>trigger: R U R'</code>.</p>
-          <p>The combiner tries individual algorithms and ordered pairs with U adjustments around and between them. Enable three-alg combinations to include ordered triples. This increases the number of candidates substantially.</p>
-          <p>Results include the contributing algorithms and the move count after adjacent moves cancel. The combiner searches combinations from your list; it does not run the solver’s unrestricted move search.</p>
+          <p>My original plan for Nautilus Last Layer was to do something like Square-1 PBL; where we'd do 2 smaller and very ergonomic alg to solve last layer as one step, instead of doing it in 2 step where both steps can have really bad cases to ruin your solve. That's where the alg combiner comes in; from a list of intermediate algs it tries to find a combination that solves the given case</p>
+          <p>The combiner tries combination of algorithms from the list with U adjustments around and between them. In the list you need to put the intermediate algorithms as "Alg-name: Alg-notation", one per line.</p>
         </section>
 
         <section id="how-to-settings" tabIndex={-1}>
