@@ -24,6 +24,15 @@ const CORNER_TRANSITION_PROGRESS_INTERVAL: usize = 80;
 const TRANSITION_PROGRESS_TOTAL: usize = 1_000_000;
 const CORNER_TRANSITION_PROGRESS_WEIGHT: usize = 520_000;
 
+fn transition_progress_weight(done: usize, total: usize, weight: usize) -> usize {
+    if done >= total {
+        return weight;
+    }
+    // WebAssembly uses 32-bit usize. These products exceed u32 even for
+    // the corner table, making progress wrap backwards during a normal build.
+    ((done as u64 * weight as u64) / total as u64) as usize
+}
+
 #[derive(Debug)]
 pub struct TransitionTables {
     corner: Vec<[u16; MOVE_COUNT]>,
@@ -133,7 +142,8 @@ impl TransitionTables {
             + CENTER2_COUNT
             + CENTER3_COUNT;
         let remaining_weight = TRANSITION_PROGRESS_TOTAL - CORNER_TRANSITION_PROGRESS_WEIGHT;
-        let weight_for_rows = |rows: usize| (rows * remaining_weight) / remaining_rows;
+        let weight_for_rows =
+            |rows: usize| transition_progress_weight(rows, remaining_rows, remaining_weight);
         let report_progress = |name: &str,
                                completed_before: usize,
                                table_weight: usize,
@@ -141,11 +151,7 @@ impl TransitionTables {
                                local_total: usize|
          -> io::Result<()> {
             check_cancel(cancel)?;
-            let weighted_local = if local_done >= local_total {
-                table_weight
-            } else {
-                (local_done * table_weight) / local_total
-            };
+            let weighted_local = transition_progress_weight(local_done, local_total, table_weight);
             if let Some(report) = report {
                 report(
                     name,
@@ -930,6 +936,27 @@ mod tests {
 #[cfg(test)]
 mod cancellation_tests {
     use super::*;
+
+    #[test]
+    fn transition_progress_does_not_wrap_at_32_bit_products() {
+        // 8,320 * 520,000 overflows u32; this is where browser progress reset.
+        assert_eq!(
+            transition_progress_weight(8_320, CORNER_COUNT, CORNER_TRANSITION_PROGRESS_WEIGHT),
+            375_555
+        );
+        let mut previous = 0;
+        for done in 0..=CORNER_COUNT {
+            let progress =
+                transition_progress_weight(done, CORNER_COUNT, CORNER_TRANSITION_PROGRESS_WEIGHT);
+            assert!(progress >= previous);
+            previous = progress;
+        }
+        assert_eq!(previous, CORNER_TRANSITION_PROGRESS_WEIGHT);
+        assert_eq!(
+            transition_progress_weight(369_600, 1_183_182, 480_000),
+            149_941
+        );
+    }
 
     #[test]
     fn transition_build_stops_between_chunks_without_writing_a_cache() {

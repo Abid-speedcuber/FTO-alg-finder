@@ -63,6 +63,15 @@ test('WASM worker: validation, pthread cancellation, Bloom persistence and delet
     await page.waitForFunction(() => window.failure || window.events.some(e => ['bloom-generated', 'solve-error'].includes(e.event)), null, { timeout: 360000 });
     assert.equal(await page.evaluate(() => window.failure), undefined);
     assert.equal(await page.evaluate(() => window.events.find(e => e.event === 'solve-error')?.payload), undefined);
+    const transitionProgress = await page.evaluate(() => window.events
+      .filter(e => e.payload?.text?.startsWith('transition progress:'))
+      .map(e => Number(e.payload.text.match(/\s(\d+)\/\d+ \(/)[1])));
+    assert.ok(transitionProgress.length > 1, 'fresh cache generates transition tables');
+    for (let i = 1; i < transitionProgress.length; i++) {
+      assert.ok(transitionProgress[i] >= transitionProgress[i - 1],
+        `WASM transition progress went backwards: ${transitionProgress[i - 1]} -> ${transitionProgress[i]}`);
+    }
+    assert.equal(transitionProgress.at(-1), 1_000_000);
     await page.waitForFunction(() => window.events.some(e => e.payload?.text === 'Browser tables saved.'), null, { timeout: 60000 });
     const diskOnly = await command('browser_storage_status');
     assert.equal(diskOnly.residentFileBytes, 0);

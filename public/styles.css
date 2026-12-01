@@ -358,7 +358,7 @@ h3 {
 }
 
 .feature-band {
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   padding: 0 clamp(20px, 6vw, 80px) 72px;
   color: #17120e;
   background: #f7f3e8;
@@ -606,6 +606,12 @@ footer p {
   margin: 0;
 }
 
+@media (max-width: 1279px) {
+  .feature-band {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 980px) {
   .site-header {
     flex-wrap: wrap;
@@ -633,7 +639,6 @@ footer p {
 
   .hero,
   .intro,
-  .feature-band,
   .screenshot-grid,
   .prerequisite-grid,
   .download-grid {
@@ -670,6 +675,10 @@ footer p {
 }
 
 @media (max-width: 560px) {
+  .feature-band {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .site-header {
     justify-content: center;
     padding-block: 8px;
